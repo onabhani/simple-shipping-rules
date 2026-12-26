@@ -21,6 +21,8 @@ final class Lawhaa_National_Address {
 
     /** Seconds all requests of one lookup may take together while a customer waits. */
     const CHECKOUT_BUDGET = 2;
+    /** The same limit when an administrator saves the store address. */
+    const SETTINGS_BUDGET = 10;
     /** The same limit for the background retry. */
     const RETRY_BUDGET    = 20;
 
@@ -31,9 +33,11 @@ final class Lawhaa_National_Address {
     private static $unanswered = false;
 
     /**
+     * @param string $short_code Short address code.
+     * @param int    $budget     Seconds the lookup may take. Above the checkout limit, a cached failure is tried again.
      * @return array|null [ lat, lng ], or null when unknown. Results and failures are cached.
      */
-    public static function coordinates( $short_code ) {
+    public static function coordinates( $short_code, $budget = self::CHECKOUT_BUDGET ) {
         $code = Lawhaa_Shipping_Rules::sanitize_short_code( $short_code );
         if ( '' === $code ) {
             return null;
@@ -41,11 +45,14 @@ final class Lawhaa_National_Address {
 
         $cache_key = self::CACHE_PREFIX . strtolower( $code );
         $cached    = get_transient( $cache_key );
-        if ( is_array( $cached ) ) {
-            return isset( $cached['lat'], $cached['lng'] ) ? array( (float) $cached['lat'], (float) $cached['lng'] ) : null;
+        if ( is_array( $cached ) && isset( $cached['lat'], $cached['lng'] ) ) {
+            return array( (float) $cached['lat'], (float) $cached['lng'] );
+        }
+        if ( is_array( $cached ) && $budget <= self::CHECKOUT_BUDGET ) {
+            return null;
         }
 
-        $point = self::lookup( $code, self::CHECKOUT_BUDGET );
+        $point = self::lookup( $code, $budget );
         self::store( $code, $point );
         // The city point is used for now. A slow answer is fetched again in the background, and
         // the new coordinates change the package hash, so the rates are then recalculated.
@@ -87,7 +94,8 @@ final class Lawhaa_National_Address {
      */
     private static function post( $path, $args ) {
         $left = self::$deadline - microtime( true );
-        if ( $left < 0.1 ) {
+        // cURL can round a timeout below one second up to a full second.
+        if ( $left < 1 ) {
             self::$unanswered = true;
             return null;
         }
