@@ -3,7 +3,7 @@
  * Plugin Name:       Simple Shipping Rule
  * Plugin URI:        https://hdqah.com/
  * Description:       Smart WooCommerce shipping rules for KSA: local delivery, Mrsool, C4D, carriers, heavy sink shipping, COD restrictions, and KSA National Address compatibility.
- * Version:           0.3.1
+ * Version:           0.3.2
  * Author:            hdqah.com
  * Author URI:        https://hdqah.com/
  * Text Domain:       lawhaa-shipping-rules
@@ -11,7 +11,7 @@
  * Requires at least: 6.0
  * Requires PHP:      7.4
  * WC requires at least: 8.0
- * WC tested up to:   9.8
+ * WC tested up to:   11.4
  * License:           GPL-2.0-or-later
  * License URI:       https://www.gnu.org/licenses/gpl-2.0.html
  */
@@ -20,7 +20,7 @@ if ( ! defined( 'ABSPATH' ) ) {
     exit;
 }
 
-define( 'LAWHAASHIP_VERSION', '0.3.1' );
+define( 'LAWHAASHIP_VERSION', '0.3.2' );
 define( 'LAWHAASHIP_FILE', __FILE__ );
 define( 'LAWHAASHIP_PATH', plugin_dir_path( __FILE__ ) );
 define( 'LAWHAASHIP_URL', plugin_dir_url( __FILE__ ) );
@@ -50,6 +50,13 @@ add_action( 'before_woocommerce_init', static function() {
         // plugin works with the Cart/Checkout Blocks.
         \Automattic\WooCommerce\Utilities\FeaturesUtil::declare_compatibility( 'cart_checkout_blocks', __FILE__, true );
     }
+} );
+
+// Finishes an address lookup that was too slow for checkout. See Lawhaa_National_Address.
+add_action( 'lawhaa_retry_national_address', static function( $code ) {
+    require_once LAWHAASHIP_PATH . 'includes/class-lawhaa-shipping-rules.php';
+    require_once LAWHAASHIP_PATH . 'includes/class-lawhaa-national-address.php';
+    Lawhaa_National_Address::retry( $code );
 } );
 
 add_action( 'plugins_loaded', static function() {

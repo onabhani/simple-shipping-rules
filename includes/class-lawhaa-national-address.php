@@ -17,12 +17,27 @@ final class Lawhaa_National_Address {
     const CACHE_PREFIX  = 'lawhaa_na_';
     const CACHE_TTL     = 30 * DAY_IN_SECONDS;
     const FAILURE_TTL   = 10 * MINUTE_IN_SECONDS;
-    const TIMEOUT       = 5;
+    const RETRY_HOOK    = 'lawhaa_retry_national_address';
+
+    /** Seconds all requests of one lookup may take together while a customer waits. */
+    const CHECKOUT_BUDGET = 2;
+    /** The same limit when an administrator saves the store address. */
+    const SETTINGS_BUDGET = 10;
+    /** The same limit for the background retry. */
+    const RETRY_BUDGET    = 20;
+
+    /** @var float Time at which the current lookup must stop. */
+    private static $deadline = 0.0;
+
+    /** @var bool Whether the last lookup failed on the network or ran out of time. */
+    private static $unanswered = false;
 
     /**
+     * @param string $short_code Short address code.
+     * @param int    $budget     Seconds the lookup may take. Above the checkout limit, a cached failure is tried again.
      * @return array|null [ lat, lng ], or null when unknown. Results and failures are cached.
      */
-    public static function coordinates( $short_code ) {
+    public static function coordinates( $short_code, $budget = self::CHECKOUT_BUDGET ) {
         $code = Lawhaa_Shipping_Rules::sanitize_short_code( $short_code );
         if ( '' === $code ) {
             return null;
@@ -30,21 +45,75 @@ final class Lawhaa_National_Address {
 
         $cache_key = self::CACHE_PREFIX . strtolower( $code );
         $cached    = get_transient( $cache_key );
-        if ( is_array( $cached ) ) {
-            return isset( $cached['lat'], $cached['lng'] ) ? array( (float) $cached['lat'], (float) $cached['lng'] ) : null;
+        if ( is_array( $cached ) && isset( $cached['lat'], $cached['lng'] ) ) {
+            return array( (float) $cached['lat'], (float) $cached['lng'] );
+        }
+        if ( is_array( $cached ) && $budget <= self::CHECKOUT_BUDGET ) {
+            return null;
         }
 
-        $point = self::lookup( $code );
-        if ( $point ) {
-            set_transient( $cache_key, array( 'lat' => $point[0], 'lng' => $point[1] ), self::CACHE_TTL );
-        } else {
-            set_transient( $cache_key, array( 'failed' => 1 ), self::FAILURE_TTL );
+        $point = self::lookup( $code, $budget );
+        self::store( $code, $point );
+        // The city point is used for now. A slow answer is fetched again in the background, and
+        // the new coordinates change the package hash, so the rates are then recalculated.
+        if ( ! $point && self::$unanswered && ! wp_next_scheduled( self::RETRY_HOOK, array( $code ) ) ) {
+            wp_schedule_single_event( time(), self::RETRY_HOOK, array( $code ) );
         }
 
         return $point;
     }
 
-    private static function lookup( $code ) {
+    /**
+     * Background lookup with a longer limit. A failure keeps the cached failure as it is.
+     */
+    public static function retry( $short_code ) {
+        $code = Lawhaa_Shipping_Rules::sanitize_short_code( $short_code );
+        if ( '' === $code ) {
+            return;
+        }
+
+        $point = self::lookup( $code, self::RETRY_BUDGET );
+        if ( $point ) {
+            self::store( $code, $point );
+        }
+    }
+
+    private static function store( $code, $point ) {
+        $cache_key = self::CACHE_PREFIX . strtolower( $code );
+        if ( $point ) {
+            set_transient( $cache_key, array( 'lat' => $point[0], 'lng' => $point[1] ), self::CACHE_TTL );
+        } else {
+            set_transient( $cache_key, array( 'failed' => 1 ), self::FAILURE_TTL );
+        }
+    }
+
+    /**
+     * POST within what is left of the lookup's time limit.
+     *
+     * @return array|null Response, or null on a network error or when no time is left.
+     */
+    private static function post( $path, $args ) {
+        $left = self::$deadline - microtime( true );
+        // cURL can round a timeout below one second up to a full second.
+        if ( $left < 1 ) {
+            self::$unanswered = true;
+            return null;
+        }
+
+        $args['timeout'] = $left;
+        $response        = wp_remote_post( self::API_BASE . $path, $args );
+        if ( is_wp_error( $response ) || (int) wp_remote_retrieve_response_code( $response ) >= 500 ) {
+            self::$unanswered = true;
+            return null;
+        }
+
+        return $response;
+    }
+
+    private static function lookup( $code, $budget ) {
+        self::$deadline   = microtime( true ) + $budget;
+        self::$unanswered = false;
+
         $data = self::request_address( $code, self::access_token() );
         if ( 'expired' === $data ) {
             delete_transient( self::TOKEN_KEY );
@@ -72,10 +141,9 @@ final class Lawhaa_National_Address {
             return null;
         }
 
-        $response = wp_remote_post(
-            self::API_BASE . 'getNationalAddressFromShortCode',
+        $response = self::post(
+            'getNationalAddressFromShortCode',
             array(
-                'timeout' => self::TIMEOUT,
                 'headers' => array(
                     'Content-Type'  => 'application/json',
                     'Authorization' => 'Bearer ' . $token,
@@ -83,7 +151,7 @@ final class Lawhaa_National_Address {
                 'body'    => wp_json_encode( array( 'shortAddressCode' => $code ) ),
             )
         );
-        if ( is_wp_error( $response ) ) {
+        if ( null === $response ) {
             return null;
         }
 
@@ -112,15 +180,14 @@ final class Lawhaa_National_Address {
             return '';
         }
 
-        $response = wp_remote_post(
-            self::API_BASE . 'refreshToken',
+        $response = self::post(
+            'refreshToken',
             array(
-                'timeout' => self::TIMEOUT,
                 'headers' => array( 'Content-Type' => 'application/json' ),
                 'body'    => wp_json_encode( array( 'refresh_token' => $refresh_token ) ),
             )
         );
-        if ( is_wp_error( $response ) ) {
+        if ( null === $response ) {
             return '';
         }
 

@@ -43,7 +43,7 @@ final class Lawhaa_Settings {
         $saved    = is_array( $saved ) ? Lawhaa_Shipping_Rules::sanitize_config( $saved ) : Lawhaa_Shipping_Rules::default_config();
         $previous = $saved['store_short_code'];
         if ( '' !== $config['store_short_code'] && ( $config['store_short_code'] !== $previous || $config['store_lat'] <= 0.0 || $config['store_lng'] <= 0.0 ) ) {
-            $point = Lawhaa_National_Address::coordinates( $config['store_short_code'] );
+            $point = Lawhaa_National_Address::coordinates( $config['store_short_code'], Lawhaa_National_Address::SETTINGS_BUDGET );
             if ( $point ) {
                 $config['store_lat'] = $point[0];
                 $config['store_lng'] = $point[1];
